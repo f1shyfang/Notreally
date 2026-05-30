@@ -3,7 +3,7 @@ import math
 import tempfile
 import json
 from dataclasses import dataclass, asdict
-from typing import Dict, List, Optional, Tuple, Any
+from typing import Callable, Dict, List, Optional, Tuple, Any
 from collections import deque
 
 # Video
@@ -135,7 +135,12 @@ def eye_aspect_ratio(eye_points: List[Tuple[float, float]]) -> float:
 # Video feature extraction
 # -----------------------------
 
-def extract_video_features(video_path: str, frame_stride: int = 5, ear_blink_threshold: float = 0.21) -> Optional[VideoFeatureStats]:
+def extract_video_features(
+	video_path: str,
+	frame_stride: int = 5,
+	ear_blink_threshold: float = 0.21,
+	progress_cb: Optional[Callable[[float], None]] = None,
+) -> Optional[VideoFeatureStats]:
 	if cv2 is None or mp is None:
 		return None
 
@@ -159,6 +164,25 @@ def extract_video_features(video_path: str, frame_stride: int = 5, ear_blink_thr
 	jitter_distances: List[float] = []
 	blinks = 0
 	frames_analyzed = 0
+
+	# Cap how many frames we run through MediaPipe so a long video can't make a
+	# request take minutes. Each analyzed frame is the dominant per-request cost.
+	try:
+		max_frames_analyzed = int(os.environ.get("NOTREALLY_MAX_FRAMES", "600"))
+	except ValueError:
+		max_frames_analyzed = 600
+
+	# Estimate how many source frames we'll actually read so we can report a
+	# real completion fraction. We read every `frame_stride`-th frame and stop
+	# once `max_frames_analyzed` faces have been processed.
+	cap_source_frames = max_frames_analyzed * frame_stride if max_frames_analyzed > 0 else 0
+	if total_frames > 0 and cap_source_frames > 0:
+		target_read_frames = min(total_frames, cap_source_frames)
+	elif total_frames > 0:
+		target_read_frames = total_frames
+	else:
+		target_read_frames = cap_source_frames  # may be 0 if everything is unknown
+	last_reported_pct = -1
 
 	# Blink detection improvements: smoothed EAR, adaptive threshold, refractory period
 	ear_window = deque(maxlen=15)  # ~0.5s at 30fps; scales with stride implicitly
@@ -233,6 +257,18 @@ def extract_video_features(video_path: str, frame_stride: int = 5, ear_blink_thr
 			frames_analyzed += 1
 
 		frame_index += 1
+
+		# Report real progress (throttled to whole-percent changes) based on how
+		# far through the target frame range we are.
+		if progress_cb is not None and target_read_frames > 0:
+			frac = min(1.0, frame_index / float(target_read_frames))
+			pct = int(frac * 100)
+			if pct != last_reported_pct:
+				last_reported_pct = pct
+				progress_cb(frac)
+
+		if max_frames_analyzed > 0 and frames_analyzed >= max_frames_analyzed:
+			break
 
 	cap.release()
 	face_mesh.close()
@@ -404,13 +440,41 @@ def extract_metadata_features(video_path: str) -> Optional[MetadataStats]:
 # Public API
 # -----------------------------
 
-def extract_features(video_path: str, frame_stride: int = 5, ear_blink_threshold: float = 0.21) -> ExtractedFeatures:
-    video_stats = extract_video_features(video_path, frame_stride=frame_stride, ear_blink_threshold=ear_blink_threshold)
+def extract_features(
+    video_path: str,
+    frame_stride: int = 5,
+    ear_blink_threshold: float = 0.21,
+    progress_cb: Optional[Callable[[str, int], None]] = None,
+) -> ExtractedFeatures:
     # Default: audio OFF unless explicitly enabled. Also honor legacy DISABLE flag.
     enable_audio = os.environ.get("NOTREALLY_ENABLE_AUDIO", "").strip().lower() in {"1", "true", "yes", "on"}
     legacy_disable = os.environ.get("NOTREALLY_DISABLE_AUDIO", "").strip().lower() in {"1", "true", "yes", "on"}
     disable_audio = (not enable_audio) or legacy_disable
-    audio_stats = None if disable_audio else extract_audio_features(video_path)
+
+    # Video extraction is the dominant cost, so it owns the bulk of the bar
+    # (overall 5% -> 80%). Audio/metadata/finalize fill the remainder.
+    def _video_progress(frac: float) -> None:
+        if progress_cb is not None:
+            progress_cb("analyzing_video", 5 + int(max(0.0, min(1.0, frac)) * 75))
+
+    if progress_cb is not None:
+        progress_cb("analyzing_video", 5)
+    video_stats = extract_video_features(
+        video_path,
+        frame_stride=frame_stride,
+        ear_blink_threshold=ear_blink_threshold,
+        progress_cb=_video_progress,
+    )
+
+    if disable_audio:
+        audio_stats = None
+    else:
+        if progress_cb is not None:
+            progress_cb("analyzing_audio", 82)
+        audio_stats = extract_audio_features(video_path)
+
+    if progress_cb is not None:
+        progress_cb("reading_metadata", 90)
     metadata_stats = extract_metadata_features(video_path)
     return ExtractedFeatures(video=video_stats, audio=audio_stats, metadata=metadata_stats)
 

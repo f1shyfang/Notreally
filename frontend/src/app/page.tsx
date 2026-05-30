@@ -1,13 +1,30 @@
 'use client';
 
 import { useState } from 'react';
+import dynamic from 'next/dynamic';
 import FileUpload from '@/components/FileUpload';
-import AnalysisDashboard from '@/components/AnalysisDashboard';
+import LoadingProgress, { type AnalysisPhase } from '@/components/LoadingProgress';
 import { AnalysisResult } from '@/types/analysis';
+
+// recharts (used inside AnalysisDashboard) is a large dependency and is only
+// needed once an analysis completes. Load it lazily so it stays out of the
+// initial page bundle and first load is fast.
+const AnalysisDashboard = dynamic(() => import('@/components/AnalysisDashboard'), {
+  ssr: false,
+  loading: () => (
+    <div className="text-center py-12">
+      <div className="animate-spin rounded-full h-16 w-16 border-b-2 border-indigo-600 mx-auto mb-4"></div>
+      <p className="text-gray-600">Loading results…</p>
+    </div>
+  ),
+});
 
 export default function Home() {
   const [analysisResult, setAnalysisResult] = useState<AnalysisResult | null>(null);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [phase, setPhase] = useState<AnalysisPhase>('uploading');
+  const [percent, setPercent] = useState(0);
+  const [stage, setStage] = useState<string | undefined>(undefined);
 
   const handleAnalysisComplete = (result: AnalysisResult) => {
     setAnalysisResult(result);
@@ -17,6 +34,15 @@ export default function Home() {
   const handleAnalysisStart = () => {
     setIsAnalyzing(true);
     setAnalysisResult(null);
+    setPhase('uploading');
+    setPercent(0);
+    setStage(undefined);
+  };
+
+  const handleProgress = (nextPhase: AnalysisPhase, nextPercent: number, nextStage?: string) => {
+    setPhase(nextPhase);
+    setPercent(nextPercent);
+    if (nextStage !== undefined) setStage(nextStage);
   };
 
   return (
@@ -36,21 +62,14 @@ export default function Home() {
         {/* Main Content */}
         <div className="max-w-4xl mx-auto">
           {!analysisResult && !isAnalyzing && (
-            <FileUpload onAnalysisStart={handleAnalysisStart} onAnalysisComplete={handleAnalysisComplete} />
+            <FileUpload
+              onAnalysisStart={handleAnalysisStart}
+              onAnalysisComplete={handleAnalysisComplete}
+              onProgress={handleProgress}
+            />
           )}
-          
-          {isAnalyzing && (
-            <div className="text-center py-12">
-              <div className="animate-spin rounded-full h-16 w-16 border-b-2 border-indigo-600 mx-auto mb-4"></div>
-              <h2 className="text-2xl font-semibold text-gray-900 mb-2">
-                Analyzing Video...
-              </h2>
-              <p className="text-gray-600">
-                Our AI is examining facial features, audio patterns, and other indicators.
-                This may take a few moments.
-              </p>
-            </div>
-          )}
+
+          {isAnalyzing && <LoadingProgress phase={phase} percent={percent} stage={stage} />}
           
           {analysisResult && (
             <AnalysisDashboard 

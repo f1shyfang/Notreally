@@ -4,13 +4,15 @@ import { useState, useRef } from 'react';
 import { Upload, FileVideo, AlertCircle } from 'lucide-react';
 import axios from 'axios';
 import type { AnalysisResult } from '@/types/analysis';
+import type { AnalysisPhase } from '@/components/LoadingProgress';
 
 interface FileUploadProps {
 	onAnalysisStart: () => void;
 	onAnalysisComplete: (result: AnalysisResult) => void;
+	onProgress?: (phase: AnalysisPhase, percent: number, stage?: string) => void;
 }
 
-export default function FileUpload({ onAnalysisStart, onAnalysisComplete }: FileUploadProps) {
+export default function FileUpload({ onAnalysisStart, onAnalysisComplete, onProgress }: FileUploadProps) {
 	const [dragActive, setDragActive] = useState(false);
 	const [uploading, setUploading] = useState(false);
 	const [error, setError] = useState<string | null>(null);
@@ -58,6 +60,7 @@ export default function FileUpload({ onAnalysisStart, onAnalysisComplete }: File
 		}
 
 		setUploading(true);
+		onProgress?.('uploading', 0);
 		onAnalysisStart();
 
 		try {
@@ -69,7 +72,18 @@ export default function FileUpload({ onAnalysisStart, onAnalysisComplete }: File
 				headers: {
 					'Content-Type': 'multipart/form-data',
 				},
+				onUploadProgress: (event) => {
+					if (event.total) {
+						const percent = Math.round((event.loaded / event.total) * 100);
+						// Once all bytes are sent, the server is analyzing (no real
+						// progress is reported), so switch to the indeterminate phase.
+						onProgress?.(percent >= 100 ? 'analyzing' : 'uploading', percent);
+					}
+				},
 			});
+
+			// Bytes are all uploaded; backend is finishing analysis.
+			onProgress?.('analyzing', 100);
 
 			// Start polling for results
 			pollForResults(response.data.job_id);
@@ -85,7 +99,12 @@ export default function FileUpload({ onAnalysisStart, onAnalysisComplete }: File
 			try {
 					const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:52513';
 					const response = await axios.get(`${API_BASE_URL}/api/results/${jobId}`);
-				
+
+				// Surface live analysis progress reported by the backend.
+				if (typeof response.data.progress === 'number') {
+					onProgress?.('analyzing', response.data.progress, response.data.stage);
+				}
+
 				if (response.data.status === 'completed') {
 					clearInterval(pollInterval);
 					setUploading(false);
@@ -101,7 +120,7 @@ export default function FileUpload({ onAnalysisStart, onAnalysisComplete }: File
 				setUploading(false);
 				console.error('Polling error:', err);
 			}
-		}, 2000); // Poll every 2 seconds
+		}, 1000); // Poll every second for responsive progress updates
 	};
 
 	return (

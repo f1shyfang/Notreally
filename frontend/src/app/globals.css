@@ -24,3 +24,28 @@ body {
   color: var(--foreground);
   font-family: Arial, Helvetica, sans-serif;
 }
+
+/* Indeterminate progress bar used while the backend analyzes the video
+   (no real percentage is reported during analysis). */
+@keyframes indeterminate-progress {
+  0% {
+    left: -40%;
+    width: 40%;
+  }
+  50% {
+    left: 25%;
+    width: 50%;
+  }
+  100% {
+    left: 100%;
+    width: 40%;
+  }
+}
+
+.animate-indeterminate {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  border-radius: 9999px;
+  animation: indeterminate-progress 1.4s ease-in-out infinite;
+}
